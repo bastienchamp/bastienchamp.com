@@ -79,7 +79,7 @@ function row(m) {
   b.className = "mail";
   b.dataset.fil = m.threadId;
   b.setAttribute("aria-current", m.threadId === open);
-  const note = later(m) ? `revient le ${when(m.reporte_a)}` : m.attente ? "Scribe réécrit" : m.echeance ? `avant le ${m.echeance}` : m.engage ? "t’engage" : "";
+  const note = later(m) ? `revient le ${when(m.reporte_a)}` : m.attente ? "Scribe réécrit" : m.echeance ? `échéance : ${m.echeance}` : m.engage ? "t’engage" : "";
   for (const [tag, text, cls] of [["b", m.de || "Sans nom"], ["span", m.titre || m.sujet || ""], ["span", note, "note"]]) {
     if (!text) continue;
     const el = document.createElement(tag);
