@@ -1,0 +1,8 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "outputDirectory": "public",
+  "rewrites": [
+    { "source": "/scribe", "destination": "/api/scribe?route=" },
+    { "source": "/scribe/:route", "destination": "/api/scribe?route=:route" }
+  ]
+}

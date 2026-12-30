@@ -1,0 +1,118 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import scribe from "../api/scribe.js";
+import { seal, SESSION } from "../scribe/auth.js";
+
+const O = "https://www.example.test";
+const OK = { GOOGLE_CLIENT_ID: "cid", GOOGLE_CLIENT_SECRET: "cs", SCRIBE_EMAIL: "Owner@example.com", SCRIBE_SECRET: "x".repeat(40), SCRIBE_ORIGIN: O };
+const go = (path = "", { cookie, origin, method = "GET" } = {}) => {
+  const headers = {};
+  if (cookie) headers.cookie = cookie;
+  if (origin) headers.origin = origin;
+  return scribe.fetch(new Request(`${O}/api/scribe${path}`, { method, headers }));
+};
+const session = (o = {}, s = 60, secret = OK.SCRIBE_SECRET, use = "session") =>
+  `${SESSION}=${seal(secret, use, { email: "owner@example.com", ...o }, s)}`;
+test.beforeEach(() => Object.assign(process.env, OK));
+
+// Joue une connexion complète avec un faux Google.
+async function login(claims = {}, { state, dropCookie, tokenStatus = 200 } = {}) {
+  const start = await go("?route=login");
+  const to = new URL(start.headers.get("location"));
+  const flow = start.headers.get("set-cookie").split(";")[0];
+  let sent;
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    sent = init.body;
+    const id = { iss: "https://accounts.google.com", aud: "cid", exp: Date.now() / 1000 + 60, nonce: to.searchParams.get("nonce"), email: "owner@example.com", email_verified: true, ...claims };
+    return Response.json({ id_token: `h.${Buffer.from(JSON.stringify(id)).toString("base64url")}.s` }, { status: tokenStatus });
+  };
+  try {
+    const res = await go(`?route=callback&code=abc&state=${state ?? to.searchParams.get("state")}`, { cookie: dropCookie ? undefined : flow });
+    return { res, to, sent, start };
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
+test("le bon compte entre et sa session ouvre la page", async () => {
+  const { res, to, sent, start } = await login();
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get("location"), "/scribe");
+  assert.equal(to.searchParams.get("redirect_uri"), `${O}/scribe/callback`);
+  assert.equal(to.searchParams.get("scope"), "openid email");
+  assert.ok(sent.get("code_verifier"));
+  const [s] = res.headers.getSetCookie();
+  for (const f of ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"]) {
+    assert.match(s, new RegExp(f));
+    assert.match(start.headers.get("set-cookie"), new RegExp(f));
+  }
+  assert.equal((await go("", { cookie: s.split(";")[0] })).status, 200);
+});
+
+for (const [name, claims, opts] of [
+  ["autre compte", { email: "other@example.com" }],
+  ["adresse absente", { email: undefined }],
+  ["adresse non vérifiée", { email_verified: false }],
+  ["autre application", { aud: "zzz" }],
+  ["autre émetteur", { iss: "https://evil.test" }],
+  ["jeton expiré", { exp: 1 }],
+  ["mauvais nonce", { nonce: "n" }],
+  ["mauvais state", {}, { state: "faux" }],
+  ["cookie de départ absent", {}, { dropCookie: true }],
+  ["refus de Google", {}, { tokenStatus: 400 }],
+]) test(`refusé : ${name}`, async () => {
+  const { res } = await login(claims, opts);
+  assert.equal(res.status, 403);
+  assert.ok(!res.headers.getSetCookie().some((c) => c.startsWith(`${SESSION}=`)));
+});
+
+for (const [name, cookie] of [
+  ["aucun cookie", undefined],
+  ["cookie inventé", `${SESSION}=abc.def`],
+  ["cookie vide", `${SESSION}=`],
+  ["session expirée", session({}, -1)],
+  ["autre secret", session({}, 60, "y".repeat(40))],
+  ["autre adresse", session({ email: "other@example.com" })],
+  ["jeton de connexion réutilisé en session", session({}, 60, OK.SCRIBE_SECRET, "flow")],
+  ["contenu modifié", (() => { const [d, s] = session().split("=")[1].split("."); return `${SESSION}=${d.slice(0, -2)}AA.${s}`; })()],
+]) test(`fermé : ${name}`, async () => {
+  for (const p of ["", "?route=logout", "?route=nimporte"]) {
+    const res = await go(p, { cookie });
+    assert.equal(res.status, 401);
+    assert.doesNotMatch(await res.text(), /Tu es connecté/);
+  }
+});
+
+test("fermé tant que la configuration est incomplète", async () => {
+  for (const k of Object.keys(OK)) {
+    delete process.env[k];
+    assert.equal((await go("", { cookie: session() })).status, 503, k);
+    process.env[k] = OK[k];
+  }
+  process.env.SCRIBE_SECRET = "court";
+  assert.equal((await go()).status, 503);
+});
+
+test("déconnexion : seulement depuis le site", async () => {
+  const cookie = session();
+  assert.equal((await go("?route=logout", { method: "POST", cookie })).status, 403);
+  assert.equal((await go("?route=logout", { method: "POST", cookie, origin: "https://evil.test" })).status, 403);
+  const res = await go("?route=logout", { method: "POST", cookie, origin: O });
+  assert.equal(res.status, 303);
+  assert.match(res.headers.get("set-cookie"), /Max-Age=0/);
+});
+
+test("jamais en cache ni intégrable ailleurs", async () => {
+  for (const p of ["", "?route=login"]) {
+    const h = (await go(p)).headers;
+    assert.match(h.get("cache-control"), /no-store/);
+    assert.match(h.get("content-security-policy"), /frame-ancestors 'none'/);
+  }
+});
+
+test("aucune adresse mail dans le code publié", () => {
+  for (const f of ["api/scribe.js", "scribe/auth.js", "scribe/pages.js", "vercel.json"])
+    assert.doesNotMatch(readFileSync(new URL(`../${f}`, import.meta.url), "utf8"), /[\w.]+@[\w-]+\.\w/);
+});
