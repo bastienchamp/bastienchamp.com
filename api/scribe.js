@@ -1,12 +1,12 @@
 // Point d'entrée unique de Scribe. vercel.json y envoie /scribe et /scribe/*.
 import { config, cookie, finishLogin, FLOW, readSession, sameOrigin, SESSION, startLogin } from "../scribe/auth.js";
-import { checkGmail } from "../scribe/google.js";
+import { act } from "../scribe/actions.js";
 import { closedPage, homePage, loginPage, lostPage } from "../scribe/pages.js";
 
 const HEADERS = {
   "Cache-Control": "private, no-store",
   "Content-Security-Policy":
-    "default-src 'none'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "default-src 'none'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   "Referrer-Policy": "same-origin",
   "Strict-Transport-Security": "max-age=31536000",
   "X-Content-Type-Options": "nosniff",
@@ -55,9 +55,13 @@ async function handle(request) {
   if (!session) return reply(401, loginPage());
   if (request.method !== "GET" && !sameOrigin(request, c)) return reply(403, loginPage(REFUSED.origin));
 
-  if (key === "GET ") return reply(200, homePage(await checkGmail(c, session.refresh).catch(() => "error")));
+  if (key === "GET ") return reply(200, homePage());
   if (key === "POST logout") return reply(303, null, { location: "/scribe", cookies: [cookie(SESSION, "", 0)] });
-  return reply(404, lostPage());
+
+  const answer = await act(key, request, c, session);
+  if (!answer) return reply(404, lostPage());
+  for (const [name, value] of Object.entries(HEADERS)) answer.headers.set(name, value);
+  return answer;
 }
 
 export default { fetch: handle };

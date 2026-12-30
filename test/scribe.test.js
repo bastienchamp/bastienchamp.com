@@ -17,17 +17,6 @@ const session = (o = {}, s = 60, secret = OK.SCRIBE_SECRET, use = "session") =>
   `${SESSION}=${seal(secret, use, { email: "owner@example.com", refresh: "r-secret", ...o }, s)}`;
 test.beforeEach(() => Object.assign(process.env, OK));
 
-// Répond à la place de Google et de Gmail, et note les appels.
-async function withGmail({ token = [200, { access_token: "a-secret" }], gmail = [200, {}] }, run) {
-  const real = globalThis.fetch, calls = [];
-  globalThis.fetch = async (url, init = {}) => {
-    calls.push({ url: String(url), method: init.method ?? "GET" });
-    const [status, body] = String(url).includes("/token") ? token : gmail;
-    return Response.json(body, { status });
-  };
-  try { return { res: await run(), calls }; } finally { globalThis.fetch = real; }
-}
-
 // Joue une connexion complète avec un faux Google.
 async function login(claims = {}, { state, dropCookie, noCode, tokenStatus = 200, token = {} } = {}) {
   const start = await go("?route=login");
@@ -62,9 +51,9 @@ test("le bon compte entre et sa session ouvre la page", async () => {
     assert.match(s, new RegExp(f));
     assert.match(start.headers.get("set-cookie"), new RegExp(f));
   }
-  const { res: home } = await withGmail({}, () => go("", { cookie: s.split(";")[0] }));
+  const home = await go("", { cookie: s.split(";")[0] });
   assert.equal(home.status, 200);
-  assert.match(await home.text(), /Gmail est connecté/);
+  assert.match(await home.text(), /scribe\.js/);
 });
 
 for (const [name, claims, opts] of [
@@ -98,10 +87,10 @@ for (const [name, cookie] of [
   ["jeton de connexion réutilisé en session", session({}, 60, OK.SCRIBE_SECRET, "flow")],
   ["contenu modifié", (() => { const b = Buffer.from(session().split("=")[1], "base64url"); b[40] ^= 1; return `${SESSION}=${b.toString("base64url")}`; })()],
 ]) test(`fermé : ${name}`, async () => {
-  for (const p of ["", "?route=logout", "?route=nimporte"]) {
+  for (const p of ["", "?route=logout", "?route=nimporte", "?route=data", "?route=mail&fil=a", "?route=envoyer", "?route=suivi"]) {
     const res = await go(p, { cookie });
     assert.equal(res.status, 401);
-    assert.doesNotMatch(await res.text(), /Gmail/);
+    assert.doesNotMatch(await res.text(), /scribe\.js/);
   }
 });
 
@@ -133,27 +122,8 @@ test("jamais en cache ni intégrable ailleurs", async () => {
 });
 
 test("aucune adresse mail dans le code publié", () => {
-  for (const f of ["api/scribe.js", "scribe/auth.js", "scribe/google.js", "scribe/pages.js", "vercel.json"])
+  for (const f of ["api/scribe.js", "scribe/auth.js", "scribe/google.js", "scribe/pages.js", "scribe/actions.js", "scribe/memory.js", "scribe/mail.js", "public/scribe.js", "vercel.json"])
     assert.doesNotMatch(readFileSync(new URL(`../${f}`, import.meta.url), "utf8"), /[\w.]+@[\w-]+\.\w/);
-});
-
-for (const [name, answers, expected] of [
-  ["accès retiré", { token: [400, { error: "invalid_grant" }] }, /a expiré/],
-  ["API non activée", { gmail: [403, { error: { details: [{ reason: "SERVICE_DISABLED" }] } }] }, /pas activée/],
-  ["API non activée, ancien format", { gmail: [403, { error: { errors: [{ reason: "accessNotConfigured" }] } }] }, /pas activée/],
-  ["Gmail en panne", { gmail: [500, {}] }, /pas répondu/],
-]) test(`Gmail : ${name}`, async () => {
-  const { res } = await withGmail(answers, () => go("", { cookie: session() }));
-  assert.equal(res.status, 200);
-  assert.match(await res.text(), expected);
-});
-
-test("la vérification de Gmail ne modifie rien et ne montre aucun jeton", async () => {
-  const { res, calls } = await withGmail({}, () => go("", { cookie: session() }));
-  const gmail = calls.filter((c) => c.url.includes("gmail.googleapis.com"));
-  assert.equal(gmail.length, 2);
-  assert.ok(gmail.every((c) => c.method === "GET"));
-  assert.doesNotMatch((await res.text()) + JSON.stringify([...res.headers]), /a-secret|r-secret/);
 });
 
 test("le chiffrement rend le contenu d'origine", () => {
