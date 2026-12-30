@@ -171,6 +171,6 @@ test("les liens transformés par Gmail sont rétablis", async () => {
   const { json } = await call(box, "data");
   assert.equal(json.propositions.mails[0].texte, `example.com. https://www.example.com/in/a-b/\nhttps://example.com/?a=b ${wrap("http://x%22y")}`);
   const escaped = fakeGmail();
-  escaped.addDraft(PROPOSALS, '{"mails":[{"texte":"https://www\\u002eexample\\u002ecom/"}]}');
-  assert.equal((await call(escaped, "data")).json.propositions.mails[0].texte, "https://www.example.com/");
+  escaped.addDraft(PROPOSALS, '{"mails":[{"texte":"Voir {{www|example|com/in/a-b/}}\\nBastien"}]}');
+  assert.equal((await call(escaped, "data")).json.propositions.mails[0].texte, "Voir https://www.example.com/in/a-b/\nBastien");
 });

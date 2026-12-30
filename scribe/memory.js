@@ -9,7 +9,8 @@ export const TRACKING = "Scribe suivi - ne pas envoyer"; // écrit par le site
 const DONE = ["envoye", "ignore", "fait"];
 const KEEP_MS = 30 * 24 * 3600 * 1000;
 
-// Le connecteur Gmail de l'agent remplace les liens par des redirections Google : on rétablit l'original.
+// Le connecteur Gmail de l'agent remplace les liens par des redirections Google. L'agent écrit donc
+// {{www|exemple|com/page}} pour https://www.exemple.com/page ; un lien oublié est rétabli quand c'est possible.
 const REDIRECT = /https:\/\/www\.google\.com\/url\?q=(?:http:\/\/)?([^\s"&\\]+)&source=gmail&ust=\d+&sa=E/g;
 const restoreLinks = (text) =>
   text.replace(REDIRECT, (all, link) => {
@@ -19,7 +20,7 @@ const restoreLinks = (text) =>
     } catch {
       return all;
     }
-  });
+  }).replace(/\{\{([^{}"\\\s]+)\}\}/g, (_, link) => `https://${link.replaceAll("|", ".")}`);
 
 export async function readDraft(api, subject, knownId) {
   const open = async (id) => {
