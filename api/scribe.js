@@ -1,6 +1,7 @@
 // Point d'entrée unique de Scribe. vercel.json y envoie /scribe et /scribe/*.
-import { config, cookie, finishLogin, FLOW, isOwner, sameOrigin, SESSION, startLogin } from "../scribe/auth.js";
-import { closedPage, homePage, loginPage } from "../scribe/pages.js";
+import { config, cookie, finishLogin, FLOW, readSession, sameOrigin, SESSION, startLogin } from "../scribe/auth.js";
+import { checkGmail } from "../scribe/google.js";
+import { closedPage, homePage, loginPage, lostPage } from "../scribe/pages.js";
 
 const HEADERS = {
   "Cache-Control": "private, no-store",
@@ -20,7 +21,14 @@ function reply(status, body, { location, cookies = [] } = {}) {
   return new Response(body, { status, headers });
 }
 
-const REFUSED = "Connexion refusée. Ce compte n’a pas accès à Scribe, ou la demande a expiré.";
+const REFUSED = {
+  expired: "La demande de connexion a expiré. Recommence.",
+  cancelled: "Connexion annulée.",
+  account: "Ce compte n’a pas accès à Scribe.",
+  scopes: "Il manque l’accès à Gmail. Recommence et coche toutes les cases demandées par Google.",
+  google: "Google a refusé la connexion. Recommence dans un instant.",
+  origin: "Action refusée. Recharge la page et recommence.",
+};
 
 async function handle(request) {
   const c = config();
@@ -35,20 +43,21 @@ async function handle(request) {
     return reply(302, null, { location, cookies: [flow] });
   }
   if (key === "GET callback") {
-    const session = await finishLogin(request, c).catch(() => null);
+    const result = await finishLogin(request, c).catch(() => ({ refused: "google" }));
     const clear = cookie(FLOW, "", 0);
-    return session
-      ? reply(302, null, { location: "/scribe", cookies: [session, clear] })
-      : reply(403, loginPage(REFUSED), { cookies: [clear] });
+    if (result.cookie) return reply(302, null, { location: "/scribe", cookies: [result.cookie, clear] });
+    console.error("connexion refusée :", result.refused);
+    return reply(403, loginPage(REFUSED[result.refused]), { cookies: [clear] });
   }
 
   // Tout ce qui suit exige d'être connecté.
-  if (!isOwner(request, c)) return reply(401, loginPage());
-  if (request.method !== "GET" && !sameOrigin(request, c)) return reply(403, loginPage(REFUSED));
+  const session = readSession(request, c);
+  if (!session) return reply(401, loginPage());
+  if (request.method !== "GET" && !sameOrigin(request, c)) return reply(403, loginPage(REFUSED.origin));
 
-  if (key === "GET ") return reply(200, homePage());
+  if (key === "GET ") return reply(200, homePage(await checkGmail(c, session.refresh).catch(() => "error")));
   if (key === "POST logout") return reply(303, null, { location: "/scribe", cookies: [cookie(SESSION, "", 0)] });
-  return reply(404, homePage());
+  return reply(404, lostPage());
 }
 
 export default { fetch: handle };

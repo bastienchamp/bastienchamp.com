@@ -23,11 +23,20 @@ export const loginPage = (message = "") =>
 ${message ? `<p class="message" role="alert">${message}</p>` : ""}
 <a class="action" href="/scribe/login">se connecter avec Google <span aria-hidden="true">&#8594;</span></a>`);
 
-export const homePage = () =>
+const GMAIL = {
+  ok: "Gmail est connecté. Tes mails arriveront ici.",
+  expired: "L’accès à Gmail a expiré. Déconnecte-toi, puis reconnecte-toi.",
+  disabled: "Gmail API n’est pas activée dans ton projet Google. Active-la, attends quelques minutes, puis recharge la page.",
+  error: "Gmail n’a pas répondu. Recharge la page dans un instant.",
+};
+
+export const homePage = (gmail) =>
   page(
     `<h1>scribe</h1>
-<p>Tu es connecté. Tes mails arriveront ici.</p>`,
+<p>${GMAIL[gmail]}</p>`,
     `<form method="post" action="/scribe/logout"><button>se déconnecter</button></form>`
   );
+
+export const lostPage = () => page(`<h1>scribe</h1><p>Cette page n’existe pas.</p><a class="action" href="/scribe">revenir à Scribe</a>`);
 
 export const closedPage = () => page(`<h1>scribe</h1><p>Scribe n’est pas encore configuré.</p>`);

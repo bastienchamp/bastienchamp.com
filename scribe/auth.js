@@ -1,5 +1,7 @@
-// Connexion à Scribe : un seul compte Google autorisé, session signée dans un cookie.
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+// Connexion à Scribe : un seul compte Google autorisé, session chiffrée dans un cookie.
+// La session contient l'accès Gmail. Rien n'est gardé sur le serveur.
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
+import { exchangeCode, SCOPES } from "./google.js";
 
 export const SESSION = "__Host-scribe";
 export const FLOW = "__Host-scribe-login";
@@ -19,23 +21,23 @@ export function config(env = process.env) {
   return c;
 }
 
-const mac = (secret, purpose, data) =>
-  createHmac("sha256", secret).update(`${purpose}.${data}`).digest();
+// Une clé différente par usage : un jeton de connexion ne peut pas servir de session.
+const keyFor = (secret, purpose) => Buffer.from(hkdfSync("sha256", secret, "scribe", purpose, 32));
 
 export function seal(secret, purpose, payload, seconds) {
   const exp = Math.floor(Date.now() / 1000) + seconds;
-  const data = Buffer.from(JSON.stringify({ ...payload, exp })).toString("base64url");
-  return `${data}.${mac(secret, purpose, data).toString("base64url")}`;
+  const iv = randomBytes(12);
+  const box = createCipheriv("aes-256-gcm", keyFor(secret, purpose), iv);
+  const data = Buffer.concat([box.update(JSON.stringify({ ...payload, exp })), box.final()]);
+  return Buffer.concat([iv, box.getAuthTag(), data]).toString("base64url");
 }
 
 export function unseal(secret, purpose, token) {
-  const [data, sig, extra] = String(token ?? "").split(".");
-  if (!data || !sig || extra !== undefined) return null;
-  const given = Buffer.from(sig, "base64url");
-  const wanted = mac(secret, purpose, data);
-  if (given.length !== wanted.length || !timingSafeEqual(given, wanted)) return null;
   try {
-    const p = JSON.parse(Buffer.from(data, "base64url").toString());
+    const raw = Buffer.from(token, "base64url");
+    const box = createDecipheriv("aes-256-gcm", keyFor(secret, purpose), raw.subarray(0, 12), { authTagLength: 16 });
+    box.setAuthTag(raw.subarray(12, 28));
+    const p = JSON.parse(Buffer.concat([box.update(raw.subarray(28)), box.final()]).toString());
     return p.exp > Date.now() / 1000 ? p : null;
   } catch {
     return null;
@@ -54,9 +56,9 @@ export const cookie = (name, value, seconds) =>
   `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${seconds}`;
 
 // L'adresse est revérifiée à chaque requête : changer SCRIBE_EMAIL ferme les anciennes sessions.
-export function isOwner(request, c) {
+export function readSession(request, c) {
   const s = unseal(c.secret, "session", readCookie(request, SESSION));
-  return s?.email === c.email;
+  return s?.email === c.email && s.refresh ? s : null;
 }
 
 // À appeler avant toute action qui modifie quelque chose.
@@ -72,46 +74,45 @@ export function startLogin(c) {
     client_id: c.clientId,
     redirect_uri: callbackUrl(c),
     response_type: "code",
-    scope: "openid email",
+    scope: ["openid", "email", ...SCOPES].join(" "),
     state: flow.state,
     nonce: flow.nonce,
     code_challenge: createHash("sha256").update(flow.verifier).digest("base64url"),
     code_challenge_method: "S256",
-    prompt: "select_account",
+    access_type: "offline",
+    // Google ne redonne l'accès durable que s'il redemande l'accord.
+    prompt: "consent select_account",
   });
   return { url: url.href, cookie: cookie(FLOW, seal(c.secret, "flow", flow, FLOW_S), FLOW_S) };
 }
 
-// Rend le cookie de session, ou null si quoi que ce soit ne correspond pas.
+// Rend { cookie } si tout correspond, sinon { refused: raison }.
 export async function finishLogin(request, c) {
   const flow = unseal(c.secret, "flow", readCookie(request, FLOW));
   const params = new URL(request.url).searchParams;
-  const code = params.get("code");
-  if (!flow || !code || params.get("state") !== flow.state) return null;
+  if (!flow || params.get("state") !== flow.state) return { refused: "expired" };
+  if (!params.get("code")) return { refused: "cancelled" };
 
-  const res = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    body: new URLSearchParams({
-      client_id: c.clientId,
-      client_secret: c.clientSecret,
-      code,
-      code_verifier: flow.verifier,
-      grant_type: "authorization_code",
-      redirect_uri: callbackUrl(c),
-    }),
-    signal: AbortSignal.timeout(10_000),
+  const token = await exchangeCode(c, {
+    code: params.get("code"),
+    code_verifier: flow.verifier,
+    redirect_uri: callbackUrl(c),
   });
-  if (!res.ok) return null;
+  if (!token) return { refused: "google" };
 
   // Le jeton vient directement de Google en HTTPS : sa signature n'a pas à être revérifiée.
-  const { id_token } = await res.json();
-  const id = JSON.parse(Buffer.from(id_token.split(".")[1], "base64url").toString());
-  const ok =
+  const id = JSON.parse(Buffer.from(token.id_token.split(".")[1], "base64url").toString());
+  const valid =
     ["https://accounts.google.com", "accounts.google.com"].includes(id.iss) &&
     id.aud === c.clientId &&
     id.exp > Date.now() / 1000 &&
-    id.nonce === flow.nonce &&
-    id.email_verified === true &&
-    id.email?.toLowerCase() === c.email;
-  return ok ? cookie(SESSION, seal(c.secret, "session", { email: c.email }, SESSION_S), SESSION_S) : null;
+    id.nonce === flow.nonce;
+  if (!valid) return { refused: "google" };
+  if (id.email_verified !== true || id.email?.toLowerCase() !== c.email) return { refused: "account" };
+
+  const granted = (token.scope ?? "").split(" ");
+  if (!token.refresh_token || !SCOPES.every((s) => granted.includes(s))) return { refused: "scopes" };
+
+  const session = { email: c.email, refresh: token.refresh_token };
+  return { cookie: cookie(SESSION, seal(c.secret, "session", session, SESSION_S), SESSION_S) };
 }
