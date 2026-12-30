@@ -31,7 +31,8 @@ async function send(api, body) {
   const valid =
     Array.isArray(to) && to.length > 0 && Array.isArray(cc) && to.length + cc.length <= 50 &&
     [...to, ...cc].every((a) => typeof a === "string" && ADDRESS.test(a)) &&
-    typeof texte === "string" && texte.trim() && texte.length <= 20_000 && !/\[[^\]]*\]/.test(texte);
+    typeof texte === "string" && texte.trim() && texte.length <= 20_000 && !/\[[^\]]*\]/.test(texte) &&
+    !texte.includes("google.com/url?q="); // un lien abîmé ne doit jamais partir
   if (!valid) throw new Problem("invalid", 400);
 
   // Le mail auquel on répond doit être le dernier du fil. Cela évite aussi tout double envoi.

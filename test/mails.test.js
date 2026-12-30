@@ -71,7 +71,7 @@ test("un fil qui a bougé bloque l'envoi, pas un brouillon ni la corbeille", asy
 });
 
 for (const [name, patch] of [
-  ["blanc à compléter", { texte: "À [heure] ?" }], ["texte vide", { texte: "  " }], ["sans destinataire", { to: [] }],
+  ["blanc à compléter", { texte: "À [heure] ?" }], ["lien abîmé", { texte: "Voir https://www.google.com/url?q=http://x" }], ["texte vide", { texte: "  " }], ["sans destinataire", { to: [] }],
   ["adresse fausse", { to: ["camille"] }], ["en-tête glissé dans l'adresse", { to: ["a@example.com\r\nBcc: z@example.com"] }],
   ["deux adresses en une", { to: ["a@example.com,z@example.com"] }], ["copie fausse", { cc: ["x"] }], ["type inattendu", { to: "a@example.com" }],
   ["fil inventé", { fil: "../drafts" }],
@@ -162,4 +162,15 @@ test("un objet long et accentué revient intact, sur des lignes courtes", () => 
   assert.ok(mail.payload.headers.find((h) => h.name === "Subject").value.startsWith(subject));
   assert.ok(ADDRESS.test("prenom.nom+x@mail.example.com"));
   assert.equal(textOf({ payload: mail.payload }), text);
+});
+
+test("les liens transformés par Gmail sont rétablis", async () => {
+  const box = fakeGmail(), wrap = (u) => `https://www.google.com/url?q=${u}&source=gmail&ust=1798738035883000&sa=E`;
+  const texte = `${wrap("http://example.com")}. https://${wrap("http://www.example.com/in/a-b/")}\n${wrap("https://example.com/?a%3Db")} ${wrap("http://x%22y")}`;
+  box.addDraft(PROPOSALS, { mails: [{ texte }] });
+  const { json } = await call(box, "data");
+  assert.equal(json.propositions.mails[0].texte, `example.com. https://www.example.com/in/a-b/\nhttps://example.com/?a=b ${wrap("http://x%22y")}`);
+  const escaped = fakeGmail();
+  escaped.addDraft(PROPOSALS, '{"mails":[{"texte":"https://www\\u002eexample\\u002ecom/"}]}');
+  assert.equal((await call(escaped, "data")).json.propositions.mails[0].texte, "https://www.example.com/");
 });

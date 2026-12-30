@@ -9,11 +9,23 @@ export const TRACKING = "Scribe suivi - ne pas envoyer"; // écrit par le site
 const DONE = ["envoye", "ignore", "fait"];
 const KEEP_MS = 30 * 24 * 3600 * 1000;
 
+// Le connecteur Gmail de l'agent remplace les liens par des redirections Google : on rétablit l'original.
+const REDIRECT = /https:\/\/www\.google\.com\/url\?q=(?:http:\/\/)?([^\s"&\\]+)&source=gmail&ust=\d+&sa=E/g;
+const restoreLinks = (text) =>
+  text.replace(REDIRECT, (all, link) => {
+    try {
+      const url = decodeURIComponent(link);
+      return /["\\\s]/.test(url) ? all : url;
+    } catch {
+      return all;
+    }
+  });
+
 export async function readDraft(api, subject, knownId) {
   const open = async (id) => {
     const draft = await api(`drafts/${id}?format=full`);
     if (header(draft.message, "Subject") !== subject) return null;
-    const text = textOf(draft.message);
+    const text = restoreLinks(textOf(draft.message));
     try {
       return { id, data: JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)) };
     } catch {
